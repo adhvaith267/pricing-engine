@@ -30,9 +30,9 @@ from app.domain.schemas import (
     RuleSetDefinition,
 )
 
-MAX_BUY_VARIANTS = 6
-MAX_BUNDLE_VARIANTS = 12
-MAX_BUNDLE_SKU_SPLITS = 4
+MAX_BUY_VARIANTS = 64
+MAX_BUNDLE_VARIANTS = 256
+MAX_BUNDLE_SKU_SPLITS = 32
 
 UNIT_TYPES = (ItemPercent, ItemFixed, CategoryPercent, CategoryFixed)
 ORDER_TYPES = (OrderThreshold, NthVisitInMonth)

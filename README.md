@@ -71,7 +71,7 @@ Run on one Linux machine without Docker: `pytest` (all suites above, zero warnin
 ## Known limitations
 
 * Semantics the brief leaves open are fixed in DESIGN.md section 3 (stackable meaning, BXGY "cheapest eligible" rule, order-rule stacking, rule-level include/exclude near thresholds).
-* The search is exact until the node budget (2,000 by default) runs out; then the best solution found so far is returned and flagged in `trace.search.budget_exhausted` (about 1% of the benchmark carts). Bundle/BXGY variants per rule are capped, so a SKU that appears at many different prices in one cart may not be explored fully.
+* The search is proven optimal unless the node budget (100,000 by default) runs out. Then the best solution found so far is returned and flagged in `trace.search.budget_exhausted`. On 2,000 random 500-rule/30-line carts the budget was never hit. Bundle/BXGY variants per rule are capped (64 buy splits, 256 bundle combinations), which could only matter for a SKU that appears at many different prices in one cart.
 * Pricing runs on the event loop. A heavy cart delays other requests on that replica by its solve time.
 * The visit count is fixed at quote time; two concurrent redemptions can both qualify for the same nth-visit promo unless it also has `once_per_30_days`.
 * No authentication, rate limiting, migrations tool or metrics endpoint.

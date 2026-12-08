@@ -107,7 +107,7 @@ def solve(
     groups: Sequence[Group],
     cands: Candidates,
     subtotal: int,
-    node_budget: int = 2000,
+    node_budget: int = 100_000,
 ) -> SolveOutcome:
     """Find the best promotion stack for the cart. Pure and deterministic."""
     G = len(groups)

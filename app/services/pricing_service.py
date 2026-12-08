@@ -34,7 +34,7 @@ from app.services.errors import ServiceError
 # --------------------------------------------------------------------------- pure pricing
 
 
-def price_cart(compiled: CompiledRuleSet, cart: Cart, ctx: PricingContext, node_budget: int = 2000) -> PriceResult:
+def price_cart(compiled: CompiledRuleSet, cart: Cart, ctx: PricingContext, node_budget: int = 100_000) -> PriceResult:
     """Price a cart under one immutable ruleset. Pure and deterministic (no I/O, no clock)."""
     lines = cart.lines
     groups = build_groups(lines)

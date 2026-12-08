@@ -15,7 +15,7 @@ class Settings(BaseSettings):
     redis_url: str = "redis://localhost:6379/0"
     replica_id: str = Field(default_factory=socket.gethostname)
 
-    search_node_budget: int = 2000
+    search_node_budget: int = 100_000
     version_poll_interval_s: float = 2.0
     db_pool_size: int = 20
     db_max_overflow: int = 20

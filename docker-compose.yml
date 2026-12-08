@@ -25,7 +25,7 @@ services:
     environment:
       DATABASE_URL: postgresql+asyncpg://promo:promo@postgres:5432/promo
       REDIS_URL: redis://redis:6379/0
-      SEARCH_NODE_BUDGET: "2000"
+      SEARCH_NODE_BUDGET: "100000"
       DB_POOL_SIZE: "20"
     deploy:
       replicas: 2
