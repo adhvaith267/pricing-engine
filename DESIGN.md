@@ -3,22 +3,46 @@
 ## 1. Components
 
 ```
- client ──► nginx :8000 ──┬──► app replica 1..4 ┐ each replica (FastAPI, 1 event loop)
-                          └──► (round robin) ──┤   ┌──────────────────────────────────┐
-                                              │   │ RuleSetCache._active ─► CompiledRuleSet (immutable,
-        ┌─────────────────────────────────────┤   │      sku/category inverted index)   ◄── atomic swap
-        │ publish: commit, SET key, PUBLISH   │   │ pricing: domain.matcher → domain.solver (pure)     │
-        ▼                                     │   └──────────────────────────────────┘
- ┌──────────────┐  pub/sub "ruleset_updates"  │
- │ Redis 7      │─────────────────────────────┤  (+ every 2 s each replica polls Postgres for the
- │ active_ruleset_version                     │   active row as a fallback)
- └──────────────┘                              ▼
- ┌─────────────────────────── PostgreSQL 16 (source of truth) ───────────────────────────┐
- │ ruleset_versions · quotes · orders · redemption_claims · customer_visits               │
- └────────────────────────────────────────────────────────────────────────────────────────┘
+                    ┌──────────────────────┐
+                    │  Client (till / app) │
+                    └──────────┬───────────┘
+                               │ HTTP
+                    ┌──────────▼───────────┐
+                    │  Nginx gateway :8000 │  round robin
+                    └──────────┬───────────┘
+          ┌──────────────┬─────┴────────┬──────────────┐
+   ┌──────▼─────┐ ┌──────▼─────┐ ┌──────▼─────┐ ┌──────▼─────┐
+   │ App 1      │ │ App 2      │ │ App 3      │ │ App 4      │  FastAPI replicas
+   │ rule cache │ │ rule cache │ │ rule cache │ │ rule cache │  (identical, stateless
+   │ + solver   │ │ + solver   │ │ + solver   │ │ + solver   │   except the cache)
+   └──┬──────▲──┘ └──┬──────▲──┘ └──┬──────▲──┘ └──┬──────▲──┘
+      │      │       │      │       │      │       │      │
+      │      └───────┴──────┴───┬───┴──────┴───────┘      │
+      │                         │ "new version" message   │
+      │                ┌────────┴────────┐                │
+      │                │     Redis 7     │                │
+      │                │ (pub/sub only)  │                │
+      │                └─────────────────┘                │
+      │ SQL                                          SQL  │
+   ┌──▼───────────────────────────────────────────────────┴──┐
+   │                PostgreSQL 16 (source of truth)          │
+   │ ruleset_versions · quotes · orders · redemption_claims  │
+   │ · customer_visits                                       │
+   └─────────────────────────────────────────────────────────┘
 ```
 
-Request path for `POST /quotes`: one read of `cache.active` → candidate filter via the index → solver → persist quote (committed with `synchronous_commit = off`, see section 5). Postgres is touched only for customer state (claims, visit count; skipped when the ruleset has no such rules) and the quote insert. Rules are never read from Postgres on this path.
+| Component | Job |
+|---|---|
+| Nginx | Single entry point. Spreads requests over the replicas and skips a replica that fails. |
+| App replica | Prices carts with the in-memory compiled ruleset. Writes quotes, orders and claims to Postgres. |
+| Rule cache (in each replica) | The active ruleset, compiled and indexed by SKU and category. Swapped in one assignment on publish. |
+| Redis | Tells every replica "version N was published" so they reload at once. Holds no data that matters. |
+| PostgreSQL | Stores everything durable: rule versions, quotes (for replay), orders, claims, visits. |
+
+**The three flows:**
+1. **Quote** (`POST /quotes`): app reads its rule cache (no DB read for rules), runs the solver, looks up the customer's claims and visit count if the rules need them, saves the quote, and returns the price with its trace.
+2. **Publish** (`POST /rulesets/{v}/publish`): one Postgres transaction marks version v active. Redis then tells all replicas, and each loads v from Postgres and swaps its cache. If the Redis message is lost, each replica also checks Postgres every 2 s.
+3. **Redeem** (`POST /orders/redeem`): one Postgres transaction locks the customer and promo, checks existing claims, re-prices without any promo already used in the last 30 days, and writes the order and claim.
 
 ## 2. Schema
 
