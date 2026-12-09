@@ -12,8 +12,6 @@ The version emailed at 12:00 on 9 December 2026 is commit `81ff5b1`. Changes sin
 | Buy-X-get-Y fix (`_bxgy_cand` in `app/domain/matcher.py`) | Bug found by the Hypothesis brute-force check: rule "buy 1 C, get 1 of {C, A} at 50%", cart C, C, A, A. The engine discounted a C, leaving no C to buy for a second application, so it charged 350 instead of 300. The submitted code has this bug | Among equal-price items, the ones that can't count as the "buy" item are made free first. The brute-force checks pass 3,000–5,000 random examples each |
 | Pure pricing moved to `app/domain/pricing.py` | So the worker processes import only domain code | No behaviour change |
 
-Other features were added after the submission and then removed, to keep the code to what the brief asks for. They were API keys, rate limits, Prometheus metrics, JSON logs, rule authoring checks, Alembic migrations, and an Nth-visit lock at redeem. They are still in the commit history (`6e31619`, `9b18100`), reverted in `0648285`.
-
 ## Run it
 
 ```bash
@@ -91,7 +89,7 @@ Harness code (`harness/`) is separate from the app: `data_generator.py` (rule bu
 
 * `pytest`: 89 passed, 0 warnings, about 11 s.
 * `harness.load_test` with the default 2 replicas × 4 workers, three runs on a freshly built stack (the first on an empty database): 4,000/4,000 OK, p50 12–13 ms, **p95 29.8–31.1 ms**, p99 49–54 ms. Every run had 0 invariant violations, 0 mixed-version quotes (about 2,000 per version), 200/200 replays matching, and exactly 1 winner of the 200-way race. `harness.invariant_checker` found 0 violations in 4,000 responses.
-* Results depend on what else is running. During one set of runs, another program on the machine kept 6 cores at 100% and p95 rose to 65–140 ms. The numbers above were measured with the machine otherwise idle.
+* Results depend on spare CPU. In one set of runs where another program kept 6 of the 12 cores at 100%, p95 rose to 65–140 ms. The numbers above were measured with the machine otherwise idle.
 * Layouts compared earlier (p95 / p99):
 
   | Layout | p95 | p99 |
@@ -101,7 +99,7 @@ Harness code (`harness/`) is separate from the app: `data_generator.py` (rule bu
   | 4 replicas × 2 workers | 26 ms | 40 ms |
   | **2 replicas × 4 workers (default)** | 26–31 ms | 39–54 ms |
 
-* Changes that brought p95 under 50 ms, in order of effect:
+* Changes that reduced latency, in order of effect:
   1. Pricing in worker processes, so the event loop never waits for a slow cart.
   2. Quote inserts commit with `SET LOCAL synchronous_commit = off`. Quotes are previews; redemptions and claims stay fully synchronous.
   3. CPython GC tuning at startup: `gc.freeze()` plus a gen-0 threshold of 50,000. This removed 70–85 ms collection pauses.
@@ -115,7 +113,7 @@ Harness code (`harness/`) is separate from the app: `data_generator.py` (rule bu
 * The search is proven optimal unless the node budget (100,000 by default) runs out. Then the best solution found so far is returned and flagged in `trace.search.budget_exhausted`. On 2,000 random 500-rule/30-line carts the budget was never hit. Bundle/BXGY variants per rule are capped (64 buy splits, 256 bundle combinations), which could only matter for a SKU that appears at many different prices in one cart.
 * Each pricing worker compiles a ruleset the first time it sees it, so right after a publish each worker pays about 2 ms once.
 * Quote rows are committed asynchronously. A Postgres crash can lose the last fraction of a second of quotes; redeeming a lost quote returns 404 and the client re-quotes. Orders, claims and visits are never committed asynchronously.
-* Latency numbers come from one 12-core laptop. On smaller machines, lower `PRICING_WORKERS` so replicas × workers is about the number of CPU cores.
+* Latency numbers come from one 12-core laptop. On smaller machines, lower `PRICING_WORKERS` in `docker-compose.yml` so replicas × workers is about the number of CPU cores.
 * The visit count is fixed at quote time; two concurrent redemptions can both qualify for the same nth-visit promo unless it also has `once_per_30_days`.
 * No authentication, rate limiting, migrations tool or metrics endpoint.
 

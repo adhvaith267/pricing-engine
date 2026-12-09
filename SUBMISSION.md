@@ -33,13 +33,13 @@
 | Publish mid-load, no mixed-version quotes, 200 old quotes replay with matching totals | Done (pytest and `harness.load_test`) |
 | Line-level discounts sum exactly to the total discount on every quote | Done (invariant checker on every load-test response) |
 | 200 concurrent redemptions, one customer, two replicas, exactly one succeeds | Done |
-| Load script reports p95 < 50 ms | Done: 30–37 ms on a warm stack. The first run on a new database gives 46–47 ms, which passes with little margin; the profile and planned fix are in README "Known limitations" |
+| Load script reports p95 < 50 ms | Done: p95 29.8–31.1 ms, first run on a new database included (at submission: 30–37 ms warm, 46–47 ms on a new database). Profile in README "What was verified" |
 
 ## Rules compliance
 
 * Harness (data generator, mock data, load script, invariant checker) is in `harness/`, separate from `app/`.
 * Postgres 16 and Redis 7 use the official open-source Docker images; Nginx is `nginx:1.27-alpine`.
-* `docker compose up` starts everything: postgres, redis, 4 app replicas, and the gateway.
+* `docker compose up` starts everything: postgres, redis, 2 app replicas (4 pricing workers each), and the gateway.
 
 ## Open issues at submission time
 
@@ -49,11 +49,9 @@
 
 ## Changes after the 12:00 submission
 
-The emailed zip corresponds to commit `81ff5b1`. Changes kept on `main`:
+The emailed zip corresponds to commit `81ff5b1`. Changes since then:
 
 | Change | Result |
 |---|---|
 | Pricing in worker processes (`PRICING_WORKERS`). Compose runs 2 replicas × 4 workers | p95 about 30 ms and p99 about 50–60 ms on every run, the first run on a new database included |
 | Buy-X-get-Y fix. Hypothesis found a cart (buy 1 C get 1 of {C, A}; cart C, C, A, A) where the engine discounted a C and blocked a second application. Equal-price get units that can't be bought are now discounted first | The brute-force checks pass 3,000–5,000 random examples each |
-
-API keys, rate limits, metrics, JSON logs, rule authoring checks, Alembic migrations and an Nth-visit lock were added and later removed (commits `6e31619` and `9b18100`, reverted in `0648285`), to keep the code to what the brief asks for.
