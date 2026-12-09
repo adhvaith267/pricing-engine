@@ -20,7 +20,7 @@ from app.db.session import Database
 from app.domain.schemas import Cart, PriceResult, PricingContext, QuoteResponse
 from app.services.cache import RuleSetManager
 from app.services.errors import ServiceError
-from app.services.pricing_service import PricingService, compute_refund, price_cart
+from app.services.pricing_service import PricingService, compute_refund
 
 
 class RedemptionService:
@@ -73,7 +73,7 @@ class RedemptionService:
                     )
 
             fresh_ctx = ctx.model_copy(update={"redeemed_rule_ids": tuple(sorted(claimed))})
-            result = price_cart(compiled, cart, fresh_ctx, self.settings.search_node_budget)
+            result = await self.pricing.pricer.price(compiled, cart, fresh_ctx)
             stored = PriceResult.model_validate(q.result_json)
             repriced = result != stored
             final_quote_id = quote_id

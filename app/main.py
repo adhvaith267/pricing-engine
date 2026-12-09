@@ -16,6 +16,7 @@ from app.config import Settings
 from app.db.session import Database, make_redis
 from app.services.cache import RuleSetCache, RuleSetManager
 from app.services.errors import ServiceError
+from app.services.pricer import Pricer
 from app.services.pricing_service import PricingService
 from app.services.redemption_service import RedemptionService
 
@@ -33,7 +34,9 @@ def create_app(settings: Settings | None = None, redis_client: Redis | None = No
         await db.warm_pool(settings.db_pool_size)
         cache = RuleSetCache()
         manager = RuleSetManager(db, redis, cache)
-        pricing = PricingService(db, manager, settings)
+        pricer = Pricer(settings.pricing_workers, settings.search_node_budget)
+        await pricer.start()
+        pricing = PricingService(db, manager, pricer, settings)
         redemption = RedemptionService(db, manager, pricing, settings)
         app.state.container = Container(settings, db, redis, manager, pricing, redemption)
         await manager.refresh_active()  # warm the in-memory ruleset before serving traffic
@@ -49,6 +52,7 @@ def create_app(settings: Settings | None = None, redis_client: Redis | None = No
             yield
         finally:
             await manager.stop()
+            await pricer.stop()
             await redis.aclose()
             await db.dispose()
 

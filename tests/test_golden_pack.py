@@ -5,8 +5,8 @@ from __future__ import annotations
 import pytest
 
 from app.domain.matcher import compile_ruleset
+from app.domain.pricing import price_cart
 from app.domain.schemas import Cart, PricingContext, RuleSetDefinition
-from app.services.pricing_service import price_cart
 from harness.data_generator import GoldenCase, golden_pack
 from harness.invariant_checker import check_price_result
 

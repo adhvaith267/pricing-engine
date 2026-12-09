@@ -10,7 +10,9 @@ lines into one count, which removes symmetry from the search.
 
 from __future__ import annotations
 
+import hashlib
 import itertools
+import json
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 
@@ -72,6 +74,9 @@ class CompiledRuleSet:
 
     version: int
     seq: int
+    # Identifies the exact rule content (version + hash). Worker processes cache compiled rulesets
+    # by this key, so a reused version number with different rules can never hit a stale entry.
+    key: str
     rules: tuple[Rule, ...]
     by_sku: dict[str, tuple[int, ...]]
     by_category: dict[str, tuple[int, ...]]
@@ -110,9 +115,13 @@ def compile_ruleset(version: int, seq: int, definition: RuleSetDefinition) -> Co
             by_sku.setdefault(sku, []).append(i)
         for cat in cats:
             by_cat.setdefault(cat, []).append(i)
+    digest = hashlib.sha256(
+        json.dumps([r.model_dump(mode="json") for r in rules], sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()[:16]
     return CompiledRuleSet(
         version=version,
         seq=seq,
+        key=f"{version}:{digest}",
         rules=rules,
         by_sku={k: tuple(v) for k, v in by_sku.items()},
         by_category={k: tuple(v) for k, v in by_cat.items()},
@@ -344,8 +353,13 @@ def _bxgy_cand(rule: BuyXGetY, groups: Sequence[Group]) -> StructCand | None:
         ((g.idx, g.count) for g in groups if matches(g, rule.buy_skus, rule.buy_categories)),
         key=lambda c: (groups[c[0]].price, c[0]),
     )
+    # Cheapest first. Among equal prices, discount units that cannot also serve as buy units first:
+    # buy-eligible units are the scarcer resource, and spending one as the free unit can block a
+    # further application (buy 1 C get 1 of {C, A}, cart C,C,A,A: two applications only if A is free).
     get_order = tuple(
-        g.idx for g in sorted(groups, key=lambda g: (g.price, g.idx)) if matches(g, rule.get_skus, rule.get_categories)
+        g.idx
+        for g in sorted(groups, key=lambda g: (g.price, matches(g, rule.buy_skus, rule.buy_categories), g.idx))
+        if matches(g, rule.get_skus, rule.get_categories)
     )
     if not buy_caps or not get_order:
         return None

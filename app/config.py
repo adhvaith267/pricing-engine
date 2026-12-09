@@ -23,3 +23,6 @@ class Settings(BaseSettings):
     simulate_max_quotes: int = 5000
     quote_async_commit: bool = True
     gc_tuning: bool = True
+    # Worker processes for pricing. 0 prices inline on the event loop (simplest; fine for tests and
+    # light load). >0 moves the CPU-bound solve off the event loop so one slow cart can't stall the replica.
+    pricing_workers: int = 0

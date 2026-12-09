@@ -116,6 +116,7 @@ async def cluster(database_url: str, fake_redis_server: fakeredis.FakeServer) ->
                 db_pool_size=12,
                 db_max_overflow=4,
                 version_poll_interval_s=0.25,
+                gc_tuning=False,  # gc.freeze() per test app would pin every earlier test's objects
             )
             app = create_app(settings, redis_client=_redis_for(fake_redis_server))
             manager = LifespanManager(app)

@@ -27,8 +27,9 @@ services:
       REDIS_URL: redis://redis:6379/0
       SEARCH_NODE_BUDGET: "100000"
       DB_POOL_SIZE: "20"
+      PRICING_WORKERS: "${PRICING_WORKERS:-4}"  # solver processes per replica; replicas x workers ~ CPU cores
     deploy:
-      replicas: 4
+      replicas: ${APP_REPLICAS:-2}
     depends_on:
       postgres:
         condition: service_healthy

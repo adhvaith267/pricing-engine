@@ -10,8 +10,8 @@ from hypothesis import strategies as st
 
 from app.domain.matcher import compile_ruleset
 from app.domain.money import allocate_largest_remainder
+from app.domain.pricing import price_cart
 from app.domain.schemas import Cart, PricingContext, RuleSetDefinition
-from app.services.pricing_service import price_cart
 from harness.data_generator import (
     bundle,
     bxgy,
