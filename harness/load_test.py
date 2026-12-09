@@ -2,10 +2,12 @@
 
     python -m harness.load_test --base-url http://localhost:8000 --rps 200 --duration 20
 
-Steps: publish a 500-rule ruleset, fire quotes at a constant rate (open loop, so a slow server
-cannot throttle the load generator), then run the invariant checker over every response, re-quote a
-sample to prove determinism, replay a sample, and race concurrent redemptions of a once-per-30-days
-promo. Exit status is non-zero if p95 exceeds the budget or any invariant fails.
+Steps: create two 500-rule versions (v2 renames every rule id) and publish v1, fire quotes at a
+constant rate (open loop, so a slow server cannot throttle the load generator) and publish v2
+halfway through, then run the invariant checker over every response, check that no quote's trace
+mixes rule ids from the two versions, re-quote a sample to prove determinism, replay 200 old quotes,
+and race 200 concurrent redemptions of a once-per-30-days promo by one customer. Exit status is
+non-zero if p95 exceeds the budget or any invariant fails.
 """
 
 from __future__ import annotations
@@ -129,11 +131,28 @@ async def main_async(args: argparse.Namespace) -> int:
                 body["customer"] = {"customer_id": f"load-cust-{i % 40}"}
             carts.append(body)
 
-        await run_load(client, bases, carts, rps=min(args.rps, 50), duration=args.warmup)  # warm-up, not measured
-        print(f"firing {args.rps} RPS x {args.duration}s of {args.lines}-line carts ...")
+        # Second version for the mid-load publish: same shapes, renamed rule ids, so any quote whose trace
+        # contains ids from the other version would be a mixed-version quote. LOAD_ONCE keeps its id so the
+        # redemption race below still targets it.
+        v2_rules = [{**r, "id": r["id"] if r["id"] == ONCE_RULE else f"V2_{r['id']}"} for r in rules]
+        created = await client.post(f"{bases[0]}/rulesets", json={"name": f"load-{args.rules}-v2", "rules": v2_rules})
+        created.raise_for_status()
+        version2 = created.json()["version"]
+        rule_ids = {version: {r["id"] for r in rules}, version2: {r["id"] for r in v2_rules}}
+
+        await run_load(client, bases, carts, rps=args.rps, duration=args.warmup)  # warm-up at target rate, not measured
+        print(f"firing {args.rps} RPS x {args.duration}s of {args.lines}-line carts, publishing v{version2} midway ...")
+
+        async def publish_midway() -> float:
+            await asyncio.sleep(args.duration / 2)
+            (await client.post(f"{bases[0]}/rulesets/{version2}/publish")).raise_for_status()
+            return time.perf_counter()
+
         t0 = time.perf_counter()
+        publisher = asyncio.create_task(publish_midway())
         lat, rows, errors = await run_load(client, bases, carts, args.rps, args.duration)
         wall = time.perf_counter() - t0
+        await publisher
 
         lat.sort()
         p50, p95, p99 = (percentile(lat, p) for p in (50, 95, 99))
@@ -148,6 +167,22 @@ async def main_async(args: argparse.Namespace) -> int:
         for i, row in enumerate(rows):
             problems += [f"quote {i}: {e}" for e in check_price_result(row["request"]["lines"], row["response"])]
         print(f"invariants (cent-exact sums, bounds, trace sums): {len(rows)} responses, {len(problems)} violation(s)")
+
+        per_version: dict[int, int] = {}
+        mixed = 0
+        for i, row in enumerate(rows):
+            resp = row["response"]
+            v = resp["ruleset_version"]
+            per_version[v] = per_version.get(v, 0) + 1
+            trace = resp["trace"]
+            seen = {a["rule_id"] for a in trace["applied"]} | {r["rule_id"] for r in trace["rejected"]}
+            if v not in rule_ids or not seen <= rule_ids[v]:
+                mixed += 1
+                problems.append(f"quote {i}: version {v} trace has rules outside that version")
+        versions = dict(sorted(per_version.items()))
+        print(f"mid-load publish: quotes per version {versions}, mixed-version quotes: {mixed}")
+        if len(per_version) < 2:
+            problems.append(f"mid-load publish not observed: only versions {sorted(per_version)}")
 
         sample = rng.sample(range(len(carts)), min(20, len(carts)))
         for i in sample:
@@ -202,12 +237,12 @@ def main() -> None:
     ap.add_argument("--base-url", action="append", default=None, help="repeatable; requests round-robin across them")
     ap.add_argument("--rps", type=int, default=200)
     ap.add_argument("--duration", type=float, default=20.0)
-    ap.add_argument("--warmup", type=float, default=3.0)
+    ap.add_argument("--warmup", type=float, default=5.0)
     ap.add_argument("--rules", type=int, default=500)
     ap.add_argument("--lines", type=int, default=30)
     ap.add_argument("--carts", type=int, default=400)
-    ap.add_argument("--race", type=int, default=50)
-    ap.add_argument("--replay-sample", type=int, default=100)
+    ap.add_argument("--race", type=int, default=200)
+    ap.add_argument("--replay-sample", type=int, default=200)
     ap.add_argument("--p95-budget-ms", type=float, default=50.0)
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--output", default=None, help="write request/response JSONL for harness.invariant_checker")

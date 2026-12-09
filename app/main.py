@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -29,6 +30,7 @@ def create_app(settings: Settings | None = None, redis_client: Redis | None = No
         db = Database(settings)
         redis = redis_client or make_redis(settings.redis_url)
         await db.create_schema()
+        await db.warm_pool(settings.db_pool_size)
         cache = RuleSetCache()
         manager = RuleSetManager(db, redis, cache)
         pricing = PricingService(db, manager, settings)
@@ -36,6 +38,13 @@ def create_app(settings: Settings | None = None, redis_client: Redis | None = No
         app.state.container = Container(settings, db, redis, manager, pricing, redemption)
         await manager.refresh_active()  # warm the in-memory ruleset before serving traffic
         manager.start(settings.version_poll_interval_s)
+        if settings.gc_tuning:
+            # Pricing allocates many short-lived objects per quote. With CPython's default gen-0 threshold
+            # (700), collections run every few requests and full collections stall the event loop for tens
+            # of ms. Freeze everything allocated at startup so the GC never rescans it, and collect less often.
+            gc.collect()
+            gc.freeze()
+            gc.set_threshold(50_000, 20, 100)
         try:
             yield
         finally:

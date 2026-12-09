@@ -241,6 +241,11 @@ class PricingService:
             await session.flush()
             return
         async with self.db.session() as s, s.begin():
+            if self.settings.quote_async_commit:
+                # A quote is a read-only price preview. Skipping the WAL flush wait for its insert takes
+                # the fsync off the p95 path. A crash can lose at most the last ~200 ms of quotes, and
+                # redeeming a lost quote returns 404. Redemptions and claims still commit synchronously.
+                await s.execute(text("SET LOCAL synchronous_commit = off"))
             s.add(row)
 
     async def replay(self, quote_id: str) -> dict[str, Any]:

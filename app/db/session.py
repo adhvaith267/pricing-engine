@@ -33,6 +33,12 @@ class Database:
             await conn.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": SCHEMA_LOCK_KEY})
             await conn.run_sync(Base.metadata.create_all)
 
+    async def warm_pool(self, n: int) -> None:
+        """Open ``n`` pooled connections up front so the first burst of traffic doesn't pay for connects."""
+        conns = [await self.engine.connect() for _ in range(n)]
+        for c in conns:
+            await c.close()
+
     async def ping(self) -> bool:
         try:
             async with self.engine.connect() as conn:

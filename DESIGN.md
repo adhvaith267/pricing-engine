@@ -3,8 +3,8 @@
 ## 1. Components
 
 ```
- client ──► nginx :8000 ──┬──► app replica 1 ─┐   each replica (FastAPI, 1 event loop)
-                          └──► app replica 2 ─┤   ┌──────────────────────────────────┐
+ client ──► nginx :8000 ──┬──► app replica 1..4 ┐ each replica (FastAPI, 1 event loop)
+                          └──► (round robin) ──┤   ┌──────────────────────────────────┐
                                               │   │ RuleSetCache._active ─► CompiledRuleSet (immutable,
         ┌─────────────────────────────────────┤   │      sku/category inverted index)   ◄── atomic swap
         │ publish: commit, SET key, PUBLISH   │   │ pricing: domain.matcher → domain.solver (pure)     │
@@ -18,7 +18,7 @@
  └────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-Request path for `POST /quotes`: one read of `cache.active` → candidate filter via the index → solver → persist quote. Postgres is touched only for customer state (claims, visit count; skipped when the ruleset has no such rules) and the quote insert. Rules are never read from Postgres on this path.
+Request path for `POST /quotes`: one read of `cache.active` → candidate filter via the index → solver → persist quote (committed with `synchronous_commit = off`, see section 5). Postgres is touched only for customer state (claims, visit count; skipped when the ruleset has no such rules) and the quote insert. Rules are never read from Postgres on this path.
 
 ## 2. Schema
 
@@ -53,7 +53,11 @@ Redis: key `active_ruleset_version` (current version number), channel `ruleset_u
 | Adversarial cart | Node budget caps the work; best-so-far is returned and flagged. |
 | Replica restarts | Warms the active ruleset from Postgres in lifespan before serving. |
 | No ruleset published | `POST /quotes` returns 503. |
+| Postgres crash right after a quote | Quote inserts don't wait for the WAL flush, so up to about 200 ms of quotes can be lost. Redeeming one returns 404 and the client re-quotes. Claims, orders and visits commit synchronously, so the once-per-30-days guarantee is unaffected. |
+| Order abandoned after quoting | Nothing to clean up: quoting never reserves a claim. A claim exists only after a successful redeem, and `POST /orders/{id}/cancel` releases it. |
+| Nginx reuses a keep-alive connection the app is closing | Seen as a rare 502 on POST (not retryable). Fixed by keeping uvicorn's keep-alive timeout (65 s) above Nginx's upstream keep-alive timeout (30 s). |
+| A replica is slow or dies | Nginx marks it failed after 2 errors for 2 s and retries idempotent requests on another replica. |
 
 ## 6. Deliberate scope cuts
 
-No auth, rate limiting, or migrations tool (schema created with `create_all` under an advisory lock). Bundle/BXGY variant enumeration is capped (a few variants per rule), which matters only when one SKU appears at many prices. The visit count is resolved when the quote is made and reused at redeem, so two concurrent "3rd visit" orders can both receive the nth-visit promo unless it is also marked once-per-30-days. Pricing runs on the event loop (about 4 ms); a process pool would help for heavier carts. Simulation runs in a worker thread and is capped at 5,000 quotes.
+No auth, rate limiting, or migrations tool (schema created with `create_all` under an advisory lock). Bundle/BXGY variant enumeration is capped (a few variants per rule), which matters only when one SKU appears at many prices. The visit count is resolved when the quote is made and reused at redeem, so two concurrent "3rd visit" orders can both receive the nth-visit promo unless it is also marked once-per-30-days. Pricing runs on the event loop (p50 about 2 ms, p99 about 21 ms). The latency budget is met by running 4 replicas with GC tuning rather than a process pool. The process pool and per-table autovacuum tuning for the cold-database p95 were left for later (see README). Simulation runs in a worker thread and is capped at 5,000 quotes.

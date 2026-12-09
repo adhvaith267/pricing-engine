@@ -21,3 +21,5 @@ class Settings(BaseSettings):
     db_max_overflow: int = 20
     claim_window_days: int = 30
     simulate_max_quotes: int = 5000
+    quote_async_commit: bool = True
+    gc_tuning: bool = True
