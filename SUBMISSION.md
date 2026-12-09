@@ -20,7 +20,7 @@
 | Order discount spread, exact sum, partial-return refund | `app/domain/money.py` (largest remainder, ties to last line) | `test_largest_remainder_*` (Hypothesis), `test_split_ten_dollars_and_refund_exact_net_paid` (333/333/334, refund 666) |
 | Once per 30 days under concurrent redemption at two branches | `redemption_service.py`: advisory lock per (customer, rule) inside the redeem transaction | `test_200_concurrent_redemptions_exactly_one_winner` (2 replicas), 200-way race in the load test |
 | Where a claim is reserved, and what happens on abandonment | Quote is read-only. The claim is written only at redeem, and cancel releases it | `test_quote_alone_never_claims`, `test_cancel_releases_claim_so_promo_is_available_again` |
-| p95 < 50 ms, 30-line carts, 500 rules, 200 RPS | Docker stack, 4 replicas behind Nginx | `harness.load_test`: p95 30–37 ms warm, 46–47 ms on a new database (README "What was verified") |
+| p95 < 50 ms, 30-line carts, 500 rules, 200 RPS | Docker stack behind Nginx | At submission: p95 30–37 ms warm, 46–47 ms on a new database. Now: 26–27 ms (README "What was verified") |
 | Level 3: rule simulation ("last week under this draft") | `POST /rulesets/simulate` | `test_simulation_is_read_only_and_reports_deltas` |
 | Level 3: property-based tests for the exact-sum spread | `tests/test_properties.py` | Hypothesis, 500 examples |
 
@@ -41,8 +41,19 @@
 * Postgres 16 and Redis 7 use the official open-source Docker images; Nginx is `nginx:1.27-alpine`.
 * `docker compose up` starts everything: postgres, redis, 4 app replicas, and the gateway.
 
-## Open issues (not finished in the time box)
+## Open issues at submission time (all resolved after submission, see below)
 
-* The cold-database p95 is 46–47 ms against about 32 ms warm. The suspected cause and fix are in the README.
-* Under load, p99 is 64–86 ms because slow solves block the event loop. The fix is a process pool for solving.
-* The Nth-visit count is fixed at quote time (see DESIGN section 6).
+* The cold-database p95 was 46–47 ms against about 32 ms warm.
+* Under load, p99 was 64–86 ms because slow solves blocked the event loop.
+* The Nth-visit count was fixed at quote time (see DESIGN section 6).
+
+## Changes after the 12:00 submission
+
+The emailed zip corresponds to commit `81ff5b1`. Later commits on `main`:
+
+| Commit | Change | Result |
+|---|---|---|
+| Process-pool pricing | The solver runs in worker processes (`PRICING_WORKERS`); the compose default is 2 replicas × 4 workers. Workers crash-recover, and their ruleset caches are keyed by content hash | p95 26–27 ms, p99 39–44 ms, and no cold-database penalty |
+| BXGY tie fix | Hypothesis found a cart (buy 1 C get 1 of {C, A}; cart C, C, A, A) where the engine discounted a C and blocked a second application. Equal-price get units that can't be bought are now discounted first | Brute-force oracles pass 3,000–5,000 examples each |
+| Nth visit at redeem | Per-customer visit lock and recount at redeem | 40 concurrent "3rd visit" orders: exactly 1 discounted (new test, fails on the old code) |
+| Production readiness | Alembic migrations with a one-shot `migrate` service and a startup schema check; API keys with client and admin roles; Prometheus `/metrics`; JSON logs with request ids; Nginx per-key rate limits; rule authoring warnings (`POST /rulesets/validate`); non-root container | 99 tests pass; the load test passes through the gateway with auth |
