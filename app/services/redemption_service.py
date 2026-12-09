@@ -10,6 +10,7 @@ exactly one order is "the Nth visit". The rest re-price with the fresh state.
 
 from __future__ import annotations
 
+import logging
 import uuid
 from typing import Any
 
@@ -20,10 +21,13 @@ from app.config import Settings
 from app.db.models import CustomerVisit, Order, Quote, RedemptionClaim
 from app.db.session import Database
 from app.domain.schemas import Cart, PriceResult, PricingContext, QuoteResponse
+from app.observability import metrics
 from app.services.cache import RuleSetManager
 from app.services.customer_state import VISIT_LOCK_SUFFIX, live_claims, lock_customer_keys, visits_this_month
 from app.services.errors import ServiceError
 from app.services.pricing_service import PricingService, compute_refund
+
+log = logging.getLogger("promo.redemption")
 
 
 class RedemptionService:
@@ -45,6 +49,7 @@ class RedemptionService:
         async with self.db.session() as s, s.begin():
             existing = await s.get(Order, order_id)
             if existing is not None:
+                metrics.REDEMPTIONS.labels("idempotent_replay").inc()
                 return await self._order_response(s, existing, idempotent=True)
             q = await s.get(Quote, quote_id)
             if q is None:
@@ -95,13 +100,28 @@ class RedemptionService:
                         s.add(RedemptionClaim(customer_id=customer, rule_id=rule.id, order_id=order_id))
                 s.add(CustomerVisit(customer_id=customer, order_id=order_id))
             await s.flush()
-            return {
-                "order_id": order_id,
-                "status": "placed",
-                "repriced": repriced,
-                "original_quote_id": quote_id,
-                "quote": QuoteResponse(quote_id=final_quote_id, **result.model_dump()).model_dump(mode="json"),
-            }
+        # Counted after commit, so a rolled-back redemption is never reported as placed.
+        metrics.REDEMPTIONS.labels("repriced" if repriced else "placed").inc()
+        log.info(
+            "order placed",
+            extra={
+                "fields": {
+                    "order_id": order_id,
+                    "quote_id": final_quote_id,
+                    "original_quote_id": quote_id,
+                    "repriced": repriced,
+                    "ruleset_version": result.ruleset_version,
+                    "final_total_cents": result.final_total_cents,
+                }
+            },
+        )
+        return {
+            "order_id": order_id,
+            "status": "placed",
+            "repriced": repriced,
+            "original_quote_id": quote_id,
+            "quote": QuoteResponse(quote_id=final_quote_id, **result.model_dump()).model_dump(mode="json"),
+        }
 
     async def _order_response(self, s, order: Order, idempotent: bool = False) -> dict[str, Any]:  # noqa: ANN001
         q = await s.get(Quote, order.quote_id)

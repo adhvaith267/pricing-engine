@@ -16,6 +16,7 @@ dependencies = [
     "asyncpg>=0.29",
     "redis>=5.0",
     "prometheus-client>=0.20",
+    "alembic>=1.13",
 ]
 
 [project.optional-dependencies]
@@ -32,6 +33,9 @@ dev = [
 
 [tool.setuptools.packages.find]
 include = ["app*", "harness*"]
+
+[tool.setuptools.package-data]
+"app.db" = ["migrations/*.py", "migrations/*.mako", "migrations/versions/*.py"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

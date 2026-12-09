@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import sys
 from collections import Counter
 from typing import Any
@@ -122,11 +123,11 @@ def check_single_claim(redemptions: list[dict[str, Any]], promo_rule_id: str, cu
 # --------------------------------------------------------------------------- CLI
 
 
-async def _replay_sample(base_url: str, rows: list[dict[str, Any]], sample: int) -> list[str]:
+async def _replay_sample(base_url: str, rows: list[dict[str, Any]], sample: int, api_key: str) -> list[str]:
     import httpx
 
     errs: list[str] = []
-    async with httpx.AsyncClient(base_url=base_url, timeout=30) as client:
+    async with httpx.AsyncClient(base_url=base_url, timeout=30, headers={"X-API-Key": api_key}) as client:
         for row in rows[:sample]:
             resp = await client.get(f"/quotes/{row['response']['quote_id']}/replay")
             if resp.status_code != 200:
@@ -148,13 +149,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("results", help="JSONL file of request/response pairs")
     ap.add_argument("--base-url", help="if set, replay a sample of quotes against this server")
     ap.add_argument("--replay-sample", type=int, default=50)
+    ap.add_argument("--api-key", default=os.environ.get("PROMO_API_KEY", "dev-client-key"))
     args = ap.parse_args(argv)
 
     with open(args.results) as f:
         rows = [json.loads(line) for line in f if line.strip()]
     errs = check_rows(rows)
     if args.base_url:
-        errs += asyncio.run(_replay_sample(args.base_url, rows, args.replay_sample))
+        errs += asyncio.run(_replay_sample(args.base_url, rows, args.replay_sample, args.api_key))
     print(f"checked {len(rows)} responses: {len(errs)} violation(s)")
     for e in errs[:20]:
         print("  -", e)

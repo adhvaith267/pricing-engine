@@ -21,6 +21,7 @@ from app.db.models import RuleSetVersion
 from app.db.session import Database
 from app.domain.matcher import CompiledRuleSet, compile_ruleset
 from app.domain.schemas import RuleSetDefinition
+from app.observability import metrics
 from app.services.errors import ServiceError
 
 log = logging.getLogger("promo.cache")
@@ -47,6 +48,8 @@ class RuleSetCache:
         self.remember(new)
         if self._active is None or new.seq > self._active.seq:
             self._active = new  # single reference assignment: readers see old or new, never a mix
+            metrics.ACTIVE_RULESET_VERSION.set(new.version)
+            log.info("active ruleset swapped", extra={"fields": {"version": new.version, "activation_seq": new.seq}})
             return True
         return False
 
@@ -103,6 +106,11 @@ class RuleSetManager:
         except Exception:
             notified = False
             log.warning("redis notification failed; replicas will converge via polling", exc_info=True)
+        metrics.RULESET_PUBLISHES.inc()
+        log.info(
+            "ruleset published",
+            extra={"fields": {"version": version, "activation_seq": seq, "redis_notified": notified}},
+        )
         return {"version": version, "activation_seq": seq, "redis_notified": notified}
 
     # -- reads ----------------------------------------------------------------------------
