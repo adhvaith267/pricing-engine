@@ -2,6 +2,35 @@
 
 Best-price promotion stacking over versioned rulesets. Python 3.12, FastAPI, SQLAlchemy 2 (async) + asyncpg, Alembic, PostgreSQL 16, Redis 7, Nginx, Prometheus client. See [DESIGN.md](DESIGN.md) for the architecture and trade-offs.
 
+## Changes after the submission
+
+The version emailed at 12:00 on 9 December 2026 is commit `81ff5b1`. Everything below was added afterwards, in commits `b57a2bb`, `9b18100`, `6e31619` and `06b6f16`.
+
+### Bugs found and how they were fixed
+
+| Bug | How it was found | Cause | Fix | Proof |
+|---|---|---|---|---|
+| Not the best price for some buy-X-get-Y carts. Rule "buy 1 C, get 1 of {C, A} at 50% off", cart C, C, A, A (all 100): the engine gave 350; the best is 300. | The Hypothesis brute-force check (`test_bxgy_solver_is_at_least_as_good_as_strict_brute_force`) found the cart. The submitted code fails it too. | When several eligible items had the same lowest price, the engine discounted whichever came first in the cart. It discounted the second C, so no C was left to buy for a second application. | Among equal-price items, discount the ones that can't count as the "buy" item first (`_bxgy_cand` in `app/domain/matcher.py`). | The brute-force checks pass 3,000–5,000 random examples each. |
+| Two orders placed at the same time could both get an "Nth visit" offer (for example "10% off your 3rd visit this month"). | Known limitation in the submitted README. | The visit count was taken when the quote was made and reused at redeem, with no lock. Concurrent redemptions all saw "2 visits so far". | Redeem now takes a per-customer visit lock and recounts visits inside its transaction, then re-prices (`app/services/redemption_service.py`, `app/services/customer_state.py`). A visit count supplied by the client is still used as given. | `test_concurrent_orders_cannot_both_be_the_nth_visit`: 40 concurrent orders, exactly 1 discounted. It fails on the submitted code. |
+| Slow outliers: p99 64–117 ms, and p95 46–47 ms on the first run against a new database. | Load test. | Pricing ran on each replica's single event loop, so every request queued behind a slow cart. | Pricing runs in worker processes (`app/services/pricer.py`), 2 replicas × 4 workers by default. | p95 26–27 ms and p99 39–44 ms, first run included. |
+| A wrong comment in `nginx.conf` said failed POSTs are retried on another replica. | Review. | Nginx never retries POSTs. If it did, a redeem sent without an `order_id` could create two orders. | Comment corrected. Tills should send an `order_id` and retry redeem themselves; redeem is idempotent per `order_id`. | Documentation only, no behaviour change. |
+
+### Features added
+
+* **Worker processes for pricing** (`PRICING_WORKERS`). Results are identical to inline pricing. A crashed worker is replaced automatically, and each worker caches rulesets by version and content hash.
+* **Database migrations (Alembic).** A one-shot `migrate` service runs before the replicas, and a replica refuses to start if the schema is out of date. A test fails if the models and migrations drift apart.
+* **API keys** in the `X-API-Key` header, with client and admin roles (see [Run it](#run-it) and [Configuration](#configuration)).
+* **Monitoring.** Prometheus `/metrics` on each replica (hidden by the gateway), JSON logs with a request id on every line, and a JSON body on errors.
+* **Rate limits in Nginx:** 500 requests/s per key, 5/s for rule changes, 429 above that.
+* **Rule authoring checks.** `POST /rulesets` and the new `POST /rulesets/validate` warn about rules that can never apply, single-rule exclusivity groups, priority ties, zero thresholds, and free bundles or items.
+* **Container hardening:** the app runs as a non-root user.
+
+### What changes for anyone running it
+
+* Every endpoint except `/health` needs an `X-API-Key` header. Compose sets `dev-admin-key` and `dev-client-key` for local use; set real keys with `ADMIN_API_KEYS` and `CLIENT_API_KEYS`. The load test sends `dev-admin-key` by default (`--api-key` to change it).
+* Start the app with `uvicorn app.main:create_app --factory`; the Dockerfile already does this.
+* Schema changes go through Alembic (see [Operating it](#operating-it)).
+
 ## Run it
 
 ```bash
