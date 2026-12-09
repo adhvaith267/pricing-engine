@@ -1,10 +1,10 @@
-"""Multi-replica behaviour: one winner for once-per-30-days, atomic version publishing under load."""
+"""Multi-replica behaviour: one winner for once-per-30-days and Nth visit, atomic version publishing under load."""
 
 from __future__ import annotations
 
 import asyncio
 
-from harness.data_generator import item_pct, line
+from harness.data_generator import item_pct, line, nth_visit
 from harness.invariant_checker import check_price_result, check_replay_parity, check_single_claim
 from tests.conftest import Cluster
 
@@ -129,3 +129,37 @@ async def test_stale_publish_message_cannot_roll_back_a_replica(cluster: Cluster
     assert stale is not None and stale.seq < manager.cache.active.seq
     assert manager.cache.swap(stale) is False
     assert manager.cache.active.version == v2
+
+
+async def test_concurrent_orders_cannot_both_be_the_nth_visit(cluster: Cluster):
+    await cluster.create_and_publish([nth_visit("third", 3, bps=1000)])
+    lines = [line("1", "A", 5000)]
+    body = {"lines": lines, "customer": {"customer_id": "regular"}}
+    for _ in range(2):  # visits 1 and 2 this month
+        q = (await cluster.client(0).post("/quotes", json=body)).json()
+        assert (await cluster.client(1).post("/orders/redeem", json={"quote_id": q["quote_id"]})).status_code == 200
+
+    quotes = [(await cluster.client(i).post("/quotes", json=body)).json() for i in range(40)]
+    assert {q["final_total_cents"] for q in quotes} == {4500}  # every quote thinks it is visit 3
+    redeems = await asyncio.gather(
+        *[cluster.client(i).post("/orders/redeem", json={"quote_id": q["quote_id"]}) for i, q in enumerate(quotes)]
+    )
+    assert [r.status_code for r in redeems] == [200] * 40
+    orders = [r.json() for r in redeems]
+    winners = [o for o in orders if o["quote"]["final_total_cents"] == 4500]
+    assert len(winners) == 1 and not winners[0]["repriced"]
+    for o in orders:
+        if o is not winners[0]:
+            assert o["repriced"] and o["quote"]["final_total_cents"] == 5000
+            assert {"rule_id": "third", "reason": "visit_count_mismatch"} in o["quote"]["trace"]["rejected"]
+    assert await cluster.scalar("SELECT count(*) FROM customer_visits WHERE customer_id = 'regular'") == 42
+
+
+async def test_client_supplied_visit_count_is_used_as_given_at_redeem(cluster: Cluster):
+    await cluster.create_and_publish([nth_visit("third", 3, bps=1000)])
+    body = {"lines": [line("1", "A", 5000)], "customer": {"customer_id": "loyal", "visit_count": 3}}
+    for _ in range(2):
+        q = (await cluster.client(0).post("/quotes", json=body)).json()
+        assert q["final_total_cents"] == 4500
+        order = (await cluster.client(1).post("/orders/redeem", json={"quote_id": q["quote_id"]})).json()
+        assert order["repriced"] is False and order["quote"]["final_total_cents"] == 4500
