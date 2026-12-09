@@ -6,10 +6,10 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 
 from app.config import Settings
-from app.db.models import Quote
+from app.db.models import CustomerVisit, Quote, RedemptionClaim
 from app.db.session import Database
 from app.domain.matcher import CompiledRuleSet, compile_ruleset
 from app.domain.money import split_evenly
@@ -22,7 +22,6 @@ from app.domain.schemas import (
     RuleSetDefinition,
 )
 from app.services.cache import RuleSetManager
-from app.services.customer_state import live_claims, visits_this_month
 from app.services.errors import ServiceError
 from app.services.pricer import Pricer
 
@@ -62,16 +61,35 @@ class PricingService:
         """Read-only lookups for customer state; skipped entirely when the ruleset can't use them."""
         cid = req.customer.customer_id
         visit = req.customer.visit_count
-        source = "client" if visit is not None else None
-        redeemed: set[str] = set()
+        redeemed: list[str] = []
         if cid is not None and (compiled.once_rule_ids or (compiled.has_nth_visit and visit is None)):
             async with self.db.session() as s:
-                redeemed = await live_claims(s, cid, compiled.once_rule_ids, self.settings.claim_window_days)
+                if compiled.once_rule_ids:
+                    redeemed = list(
+                        await s.scalars(
+                            select(RedemptionClaim.rule_id)
+                            .where(
+                                RedemptionClaim.customer_id == cid,
+                                RedemptionClaim.rule_id.in_(compiled.once_rule_ids),
+                                RedemptionClaim.released_at.is_(None),
+                                RedemptionClaim.redeemed_at
+                                > func.now() - text(f"interval '{int(self.settings.claim_window_days)} days'"),
+                            )
+                            .distinct()
+                        )
+                    )
                 if compiled.has_nth_visit and visit is None:
-                    visit, source = await visits_this_month(s, cid) + 1, "db"
-        return PricingContext(
-            customer_id=cid, visit_count=visit, redeemed_rule_ids=tuple(sorted(redeemed)), visit_count_source=source
-        )
+                    count = await s.scalar(
+                        select(func.count())
+                        .select_from(CustomerVisit)
+                        .where(
+                            CustomerVisit.customer_id == cid,
+                            CustomerVisit.cancelled.is_(False),
+                            CustomerVisit.visited_at >= func.date_trunc("month", func.now()),
+                        )
+                    )
+                    visit = int(count or 0) + 1
+        return PricingContext(customer_id=cid, visit_count=visit, redeemed_rule_ids=tuple(sorted(redeemed)))
 
     async def quote(self, req: QuoteRequest) -> QuoteResponse:
         compiled = self.manager.cache.active  # one atomic read: this request uses this version only

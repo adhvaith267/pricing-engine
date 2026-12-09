@@ -15,7 +15,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
-import os
 import random
 import statistics
 import sys
@@ -121,8 +120,7 @@ async def main_async(args: argparse.Namespace) -> int:
     bases = [b.rstrip("/") for b in args.base_url]
     rng = random.Random(args.seed)
     limits = httpx.Limits(max_connections=500, max_keepalive_connections=200)
-    headers = {"X-API-Key": args.api_key}  # admin key: the harness both publishes and quotes
-    async with httpx.AsyncClient(timeout=30, limits=limits, headers=headers) as client:
+    async with httpx.AsyncClient(timeout=30, limits=limits) as client:
         version, rules = await publish_ruleset(client, bases, args.rules)
         print(f"published ruleset v{version} with {len(rules)} rules; replicas: {len(bases)}")
 
@@ -247,7 +245,6 @@ def main() -> None:
     ap.add_argument("--replay-sample", type=int, default=200)
     ap.add_argument("--p95-budget-ms", type=float, default=50.0)
     ap.add_argument("--seed", type=int, default=42)
-    ap.add_argument("--api-key", default=os.environ.get("PROMO_ADMIN_KEY", "dev-admin-key"))
     ap.add_argument("--output", default=None, help="write request/response JSONL for harness.invariant_checker")
     args = ap.parse_args()
     args.base_url = args.base_url or ["http://localhost:8000"]

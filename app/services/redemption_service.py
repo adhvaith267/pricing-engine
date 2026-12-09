@@ -1,33 +1,26 @@
-"""Transactional checkout: once-per-30-days and Nth-visit enforcement, order finalisation, cancel, returns.
+"""Transactional checkout: once-per-30-days enforcement, order finalisation, cancel and returns.
 
-Concurrency model: ``redeem`` takes Postgres transaction-scoped advisory locks on
-``customer|rule_id`` for every once-per-30-days rule that could apply, plus ``customer|__visits__``
-(all in sorted order, so no deadlocks). Under those locks it re-reads live claims and, when the
-engine counted the visits, the visit count; re-prices; and inserts claims and the visit. Redemptions
-for the same customer are therefore serialised: exactly one sees "no claim" and wins the promo, and
-exactly one order is "the Nth visit". The rest re-price with the fresh state.
+Concurrency model: ``redeem`` takes a Postgres transaction-scoped advisory lock per
+``(customer_id, rule_id)`` (always in sorted order, so no deadlocks) before reading the claim table,
+re-pricing, and inserting claims. Redemptions for the same customer and promo are therefore
+serialised: exactly one sees "no claim" and wins; the rest re-price without that promo.
 """
 
 from __future__ import annotations
 
-import logging
 import uuid
 from typing import Any
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select, text, update
 from sqlalchemy.exc import IntegrityError
 
 from app.config import Settings
 from app.db.models import CustomerVisit, Order, Quote, RedemptionClaim
 from app.db.session import Database
 from app.domain.schemas import Cart, PriceResult, PricingContext, QuoteResponse
-from app.observability import metrics
 from app.services.cache import RuleSetManager
-from app.services.customer_state import VISIT_LOCK_SUFFIX, live_claims, lock_customer_keys, visits_this_month
 from app.services.errors import ServiceError
 from app.services.pricing_service import PricingService, compute_refund
-
-log = logging.getLogger("promo.redemption")
 
 
 class RedemptionService:
@@ -49,7 +42,6 @@ class RedemptionService:
         async with self.db.session() as s, s.begin():
             existing = await s.get(Order, order_id)
             if existing is not None:
-                metrics.REDEMPTIONS.labels("idempotent_replay").inc()
                 return await self._order_response(s, existing, idempotent=True)
             q = await s.get(Quote, quote_id)
             if q is None:
@@ -59,20 +51,28 @@ class RedemptionService:
             cart = Cart.model_validate(q.cart_snapshot_json)
             ctx = PricingContext.model_validate(q.customer_context_json)
             customer = ctx.customer_id
-            fresh_ctx = ctx
-            if customer is not None:
-                # Re-read the customer state the quote depended on, under locks, so concurrent redemptions
-                # for the same customer are serialised and each sees the previous one's claims and visit.
-                # Every redemption records a visit, so the visit lock is always taken for a known customer.
-                once_ids = compiled.once_rule_ids_for(cart.lines)
-                recount_visits = compiled.has_nth_visit and ctx.visit_count_source == "db"
-                await lock_customer_keys(s, customer, [*once_ids, VISIT_LOCK_SUFFIX])
-                claimed = await live_claims(s, customer, once_ids, self.settings.claim_window_days)
-                update: dict[str, Any] = {"redeemed_rule_ids": tuple(sorted(claimed))}
-                if recount_visits:
-                    update["visit_count"] = await visits_this_month(s, customer) + 1
-                fresh_ctx = ctx.model_copy(update=update)
+            claimed: set[str] = set()
 
+            if customer is not None:
+                once_ids = compiled.once_rule_ids_for(cart.lines)
+                for rid in once_ids:  # sorted -> consistent lock order across transactions
+                    await s.execute(
+                        text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"), {"k": f"{customer}|{rid}"}
+                    )
+                if once_ids:
+                    claimed = set(
+                        await s.scalars(
+                            select(RedemptionClaim.rule_id).where(
+                                RedemptionClaim.customer_id == customer,
+                                RedemptionClaim.rule_id.in_(once_ids),
+                                RedemptionClaim.released_at.is_(None),
+                                RedemptionClaim.redeemed_at
+                                > func.now() - text(f"interval '{int(self.settings.claim_window_days)} days'"),
+                            )
+                        )
+                    )
+
+            fresh_ctx = ctx.model_copy(update={"redeemed_rule_ids": tuple(sorted(claimed))})
             result = await self.pricing.pricer.price(compiled, cart, fresh_ctx)
             stored = PriceResult.model_validate(q.result_json)
             repriced = result != stored
@@ -100,28 +100,13 @@ class RedemptionService:
                         s.add(RedemptionClaim(customer_id=customer, rule_id=rule.id, order_id=order_id))
                 s.add(CustomerVisit(customer_id=customer, order_id=order_id))
             await s.flush()
-        # Counted after commit, so a rolled-back redemption is never reported as placed.
-        metrics.REDEMPTIONS.labels("repriced" if repriced else "placed").inc()
-        log.info(
-            "order placed",
-            extra={
-                "fields": {
-                    "order_id": order_id,
-                    "quote_id": final_quote_id,
-                    "original_quote_id": quote_id,
-                    "repriced": repriced,
-                    "ruleset_version": result.ruleset_version,
-                    "final_total_cents": result.final_total_cents,
-                }
-            },
-        )
-        return {
-            "order_id": order_id,
-            "status": "placed",
-            "repriced": repriced,
-            "original_quote_id": quote_id,
-            "quote": QuoteResponse(quote_id=final_quote_id, **result.model_dump()).model_dump(mode="json"),
-        }
+            return {
+                "order_id": order_id,
+                "status": "placed",
+                "repriced": repriced,
+                "original_quote_id": quote_id,
+                "quote": QuoteResponse(quote_id=final_quote_id, **result.model_dump()).model_dump(mode="json"),
+            }
 
     async def _order_response(self, s, order: Order, idempotent: bool = False) -> dict[str, Any]:  # noqa: ANN001
         q = await s.get(Quote, order.quote_id)

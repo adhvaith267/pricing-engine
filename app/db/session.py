@@ -7,6 +7,9 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
 from app.config import Settings
+from app.db.models import Base
+
+SCHEMA_LOCK_KEY = 727_001
 
 
 class Database:
@@ -23,6 +26,12 @@ class Database:
 
     def session(self) -> AsyncSession:
         return self.sessionmaker()
+
+    async def create_schema(self) -> None:
+        """Idempotent DDL; the advisory lock serialises replicas starting at the same time."""
+        async with self.engine.begin() as conn:
+            await conn.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": SCHEMA_LOCK_KEY})
+            await conn.run_sync(Base.metadata.create_all)
 
     async def warm_pool(self, n: int) -> None:
         """Open ``n`` pooled connections up front so the first burst of traffic doesn't pay for connects."""

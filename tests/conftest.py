@@ -22,16 +22,13 @@ from asgi_lifespan import LifespanManager
 from sqlalchemy import text
 
 from app.config import Settings
-from app.db.migrate import upgrade_to_head
 from app.db.session import Database
 from app.main import create_app
 
 
 @pytest.fixture(scope="session")
 def database_url() -> Iterator[str]:
-    """Session database with the schema built by the real migrations, exactly as in production."""
     if url := os.environ.get("TEST_DATABASE_URL"):
-        upgrade_to_head(url)
         yield url
         return
     import pgserver
@@ -39,10 +36,8 @@ def database_url() -> Iterator[str]:
     with tempfile.TemporaryDirectory() as tmp:
         server = pgserver.get_server(tmp, cleanup_mode="stop")
         sock_dir = server.get_uri().split("host=")[1]
-        url = f"postgresql+asyncpg://postgres@/postgres?host={sock_dir}"
         try:
-            upgrade_to_head(url)
-            yield url
+            yield f"postgresql+asyncpg://postgres@/postgres?host={sock_dir}"
         finally:
             server.cleanup()
 
@@ -60,15 +55,10 @@ def _redis_for(server: fakeredis.FakeServer):
     return fakeredis.aioredis.FakeRedis(server=server, decode_responses=True)
 
 
-ADMIN_KEY = "test-admin-key"
-CLIENT_KEY = "test-client-key"
-
-
 @dataclass
 class Replica:
     client: httpx.AsyncClient
     replica_id: str
-    app: Any = None
 
 
 @dataclass
@@ -78,12 +68,6 @@ class Cluster:
 
     def client(self, i: int) -> httpx.AsyncClient:
         return self.replicas[i % len(self.replicas)].client
-
-    def raw_client(self, i: int = 0, api_key: str | None = None) -> httpx.AsyncClient:
-        """Client for replica ``i`` with a chosen API key (or none); caller closes it."""
-        headers = {"X-API-Key": api_key} if api_key else {}
-        app = self.replicas[i % len(self.replicas)].app
-        return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test", headers=headers)
 
     async def create_and_publish(self, rules: list[dict[str, Any]], name: str = "t", via: int = 0) -> int:
         resp = await self.client(via).post("/rulesets", json={"name": name, "rules": rules})
@@ -112,6 +96,7 @@ class Cluster:
 @pytest_asyncio.fixture
 async def cluster(database_url: str, fake_redis_server: fakeredis.FakeServer) -> AsyncIterator[Cluster]:
     admin = Database(Settings(database_url=database_url, db_pool_size=2, db_max_overflow=2))
+    await admin.create_schema()
     async with admin.engine.begin() as conn:
         await conn.execute(
             text(
@@ -131,23 +116,14 @@ async def cluster(database_url: str, fake_redis_server: fakeredis.FakeServer) ->
                 db_pool_size=12,
                 db_max_overflow=4,
                 version_poll_interval_s=0.25,
-                gc_tuning=False,
-                admin_api_keys=ADMIN_KEY,
-                client_api_keys=CLIENT_KEY,
-                json_logs=False,  # gc.freeze() per test app would pin every earlier test's objects
+                gc_tuning=False,  # gc.freeze() per test app would pin every earlier test's objects
             )
             app = create_app(settings, redis_client=_redis_for(fake_redis_server))
             manager = LifespanManager(app)
             await manager.__aenter__()
             managers.append(manager)
-            # Default client acts as marketing (admin) so tests can publish; test_api.py covers the roles.
-            client = httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=app),
-                base_url="http://test",
-                timeout=60,
-                headers={"X-API-Key": ADMIN_KEY},
-            )
-            replicas.append(Replica(client, name, app))
+            client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test", timeout=60)
+            replicas.append(Replica(client, name))
         yield Cluster(replicas, admin)
     finally:
         for r in replicas:

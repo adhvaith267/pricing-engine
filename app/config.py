@@ -26,11 +26,3 @@ class Settings(BaseSettings):
     # Worker processes for pricing. 0 prices inline on the event loop (simplest; fine for tests and
     # light load). >0 moves the CPU-bound solve off the event loop so one slow cart can't stall the replica.
     pricing_workers: int = 0
-
-    # Comma-separated API keys (see app/api/security.py). The app refuses to start without an admin key.
-    admin_api_keys: str = ""
-    client_api_keys: str = ""
-
-    log_level: str = "INFO"
-    json_logs: bool = True
-    slow_request_ms: float = 250.0

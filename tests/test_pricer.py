@@ -11,7 +11,6 @@ import pytest
 from app.domain.matcher import compile_ruleset
 from app.domain.pricing import price_cart
 from app.domain.schemas import Cart, PricingContext, RuleSetDefinition
-from app.observability import metrics
 from app.services.pricer import Pricer
 from harness.data_generator import generate_cart, generate_rules, golden_pack
 
@@ -63,10 +62,9 @@ async def test_pool_recovers_after_a_worker_is_killed(pool_pricer: Pricer):
     cart = Cart.model_validate({"lines": [{"line_id": "1", "sku": "A", "unit_price_cents": 1000, "quantity": 1}]})
     assert (await pool_pricer.price(compiled, cart, PricingContext())).final_total_cents == 900
 
-    before = metrics.PRICING_POOL_RESTARTS._value.get()
     pid = next(iter(pool_pricer._pool._processes))  # noqa: SLF001
     os.kill(pid, signal.SIGKILL)
 
     for _ in range(3):
         assert (await pool_pricer.price(compiled, cart, PricingContext())).final_total_cents == 900
-    assert metrics.PRICING_POOL_RESTARTS._value.get() == before + 1
+    assert pool_pricer.restarts == 1

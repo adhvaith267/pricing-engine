@@ -25,7 +25,6 @@ from concurrent.futures.process import BrokenProcessPool
 from app.domain.matcher import CompiledRuleSet, compile_ruleset
 from app.domain.pricing import price_cart
 from app.domain.schemas import Cart, PriceResult, PricingContext, RuleSetDefinition
-from app.observability import metrics
 
 log = logging.getLogger("promo.pricer")
 
@@ -87,6 +86,7 @@ class Pricer:
         self.node_budget = node_budget
         self._pool: ProcessPoolExecutor | None = None
         self._definitions: OrderedDict[str, bytes] = OrderedDict()
+        self.restarts = 0  # pool replacements after a worker crash
 
     async def start(self) -> None:
         if self.workers <= 0:
@@ -112,9 +112,9 @@ class Pricer:
 
     async def price(self, compiled: CompiledRuleSet, cart: Cart, ctx: PricingContext) -> PriceResult:
         if self._pool is None:
-            return self._observe(price_cart(compiled, cart, ctx, self.node_budget))
+            return price_cart(compiled, cart, ctx, self.node_budget)
         (result,) = await self._run(compiled, [(cart, ctx)])
-        return self._observe(result)
+        return result
 
     async def price_many(
         self, compiled: CompiledRuleSet, items: Sequence[tuple[Cart, PricingContext]], chunk: int = 100
@@ -135,7 +135,7 @@ class Pricer:
                 if attempt == 2:
                     raise
                 log.error("pricing worker pool broken; restarting it")
-                metrics.PRICING_POOL_RESTARTS.inc()
+                self.restarts += 1
                 old, self._pool = self._pool, self._new_pool()
                 if old is not None:
                     old.shutdown(wait=False, cancel_futures=True)
@@ -163,10 +163,3 @@ class Pricer:
                 self._definitions.popitem(last=False)
         self._definitions.move_to_end(compiled.key)
         return blob
-
-    @staticmethod
-    def _observe(result: PriceResult) -> PriceResult:
-        metrics.SEARCH_NODES.observe(result.trace.search.nodes_explored)
-        if result.trace.search.budget_exhausted:
-            metrics.SEARCH_BUDGET_EXHAUSTED.inc()
-        return result

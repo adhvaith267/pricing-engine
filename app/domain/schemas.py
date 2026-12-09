@@ -181,10 +181,6 @@ class PricingContext(_Model):
     customer_id: str | None = None
     visit_count: int | None = None
     redeemed_rule_ids: tuple[str, ...] = ()
-    # "db" when the engine counted the visits itself. Redeem then recounts them under a lock, so two
-    # concurrent orders can't both be "the 3rd visit". "client" means the caller supplied the count
-    # (e.g. from a loyalty system) and it is trusted as given. None on quotes made before this field.
-    visit_count_source: Literal["db", "client"] | None = None
 
 
 # --------------------------------------------------------------------------- results

@@ -20,33 +20,19 @@ services:
       timeout: 3s
       retries: 20
 
-  migrate:
-    # One-shot: brings the schema to the latest Alembic revision, then exits. Replicas wait for it.
-    build: .
-    image: promo-engine-app
-    command: ["alembic", "upgrade", "head"]
-    environment:
-      DATABASE_URL: postgresql+asyncpg://promo:promo@postgres:5432/promo
-    depends_on:
-      postgres:
-        condition: service_healthy
-
   app:
-    image: promo-engine-app
+    build: .
     environment:
       DATABASE_URL: postgresql+asyncpg://promo:promo@postgres:5432/promo
       REDIS_URL: redis://redis:6379/0
       SEARCH_NODE_BUDGET: "100000"
       DB_POOL_SIZE: "20"
-      # Dev keys for local runs only. Set real ones via the environment (e.g. ADMIN_API_KEYS=... docker compose up).
-      ADMIN_API_KEYS: "${ADMIN_API_KEYS:-dev-admin-key}"
-      CLIENT_API_KEYS: "${CLIENT_API_KEYS:-dev-client-key}"
-      PRICING_WORKERS: "${PRICING_WORKERS:-4}"  # solver processes per replica; replicas x workers ~ CPU cores
+      PRICING_WORKERS: "4"  # solver processes per replica; replicas x workers ~ CPU cores
     deploy:
-      replicas: ${APP_REPLICAS:-2}
+      replicas: 2
     depends_on:
-      migrate:
-        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
       redis:
         condition: service_healthy
     healthcheck:
