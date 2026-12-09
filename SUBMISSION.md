@@ -56,4 +56,4 @@ The emailed zip corresponds to commit `81ff5b1`. Changes kept on `main`:
 | Pricing in worker processes (`PRICING_WORKERS`). Compose runs 2 replicas × 4 workers | p95 about 30 ms and p99 about 50–60 ms on every run, the first run on a new database included |
 | Buy-X-get-Y fix. Hypothesis found a cart (buy 1 C get 1 of {C, A}; cart C, C, A, A) where the engine discounted a C and blocked a second application. Equal-price get units that can't be bought are now discounted first | The brute-force checks pass 3,000–5,000 random examples each |
 
-API keys, rate limits, metrics, JSON logs, rule authoring checks, Alembic migrations and an Nth-visit lock were added and later removed (commits `6e31619` and `9b18100`, reverted in `33f8593`), to keep the code to what the brief asks for.
+API keys, rate limits, metrics, JSON logs, rule authoring checks, Alembic migrations and an Nth-visit lock were added and later removed (commits `6e31619` and `9b18100`, reverted in `0648285`), to keep the code to what the brief asks for.

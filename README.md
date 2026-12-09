@@ -12,7 +12,7 @@ The version emailed at 12:00 on 9 December 2026 is commit `81ff5b1`. Changes sin
 | Buy-X-get-Y fix (`_bxgy_cand` in `app/domain/matcher.py`) | Bug found by the Hypothesis brute-force check: rule "buy 1 C, get 1 of {C, A} at 50%", cart C, C, A, A. The engine discounted a C, leaving no C to buy for a second application, so it charged 350 instead of 300. The submitted code has this bug | Among equal-price items, the ones that can't count as the "buy" item are made free first. The brute-force checks pass 3,000–5,000 random examples each |
 | Pure pricing moved to `app/domain/pricing.py` | So the worker processes import only domain code | No behaviour change |
 
-Other features were added after the submission and then removed, to keep the code to what the brief asks for. They were API keys, rate limits, Prometheus metrics, JSON logs, rule authoring checks, Alembic migrations, and an Nth-visit lock at redeem. They are still in the commit history (`6e31619`, `9b18100`), reverted in `33f8593`.
+Other features were added after the submission and then removed, to keep the code to what the brief asks for. They were API keys, rate limits, Prometheus metrics, JSON logs, rule authoring checks, Alembic migrations, and an Nth-visit lock at redeem. They are still in the commit history (`6e31619`, `9b18100`), reverted in `0648285`.
 
 ## Run it
 
